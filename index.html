@@ -237,7 +237,7 @@ const SYMS = ['Cramps', 'Headache', 'Bloating', 'Back pain', 'Tender breasts', '
 /* ---------- storage ---------- */
 const KEY = 'my-cycle-v1';
 let S, storageOk = true;
-function blank(){ return { v: 1, days: {}, ongoing: null, lastBackup: null, theme: 'auto', name: '' }; }
+function blank(){ return { v: 1, days: {}, ongoing: null, lastBackup: null, theme: 'auto', name: '', userCycle: null, onboarded: false }; }
 function normalize(d){
   const s = blank();
   if (!d || typeof d !== 'object') return s;
@@ -254,6 +254,8 @@ function normalize(d){
   s.lastBackup = typeof d.lastBackup === 'string' ? d.lastBackup : null;
   s.theme = ['auto', 'light', 'dark'].includes(d.theme) ? d.theme : 'auto';
   s.name = typeof d.name === 'string' ? d.name.trim().slice(0, 30) : '';
+  s.userCycle = Number.isInteger(d.userCycle) && d.userCycle >= 15 && d.userCycle <= 60 ? d.userCycle : null;
+  s.onboarded = !!d.onboarded || Object.keys(s.days).length > 0;
   return s;
 }
 function load(){
@@ -308,7 +310,8 @@ function predict(st){
   const last = st.ps[st.ps.length - 1]; if (!last) return null;
   const r = st.recent; let med, lo, hi, basis;
   if (r.length >= 2){ med = Math.round(median(r)); lo = Math.min(Math.min(...r), med - 2); hi = Math.max(Math.max(...r), med + 2); basis = r.length; }
-  else if (r.length === 1){ med = r[0]; lo = med - 4; hi = med + 4; basis = 1; }
+  else if (r.length === 1){ const u = S.userCycle || r[0]; med = Math.round((r[0] + u) / 2); lo = Math.min(r[0], u) - 3; hi = Math.max(r[0], u) + 3; basis = 1; }
+  else if (S.userCycle){ med = S.userCycle; lo = med - 4; hi = med + 4; basis = 0; }   // her own estimate until real cycles are logged
   else { med = 28; lo = 21; hi = 35; basis = 0; }
   const wins = [1, 2, 3].map(n => { const s0 = (n - 1) * med; return { from: add(last.start, s0 + lo), to: add(last.start, s0 + hi), likely: add(last.start, s0 + med), ff: add(last.start, s0 + lo - 19), ft: add(last.start, s0 + hi - 13) }; });
   return { med, lo, hi, basis, last, ...wins[0], wins };
@@ -439,7 +442,7 @@ function windowText(pr){
     s = `Next period could start in <b>${a}–${b} days</b> (${fmt(pr.from)} – ${fmt(pr.to)}), most likely around ${fmt(pr.likely)}.`;
   } else if (t <= pr.to) s = `<b>You’re in your window.</b> It could start any day now, up to about ${fmt(pr.to)}.`;
   else s = `<b>${plural(diff(pr.to, t), 'day')} past</b> your usual range.`;
-  if (!pr.basis) s += ` <span style="opacity:.8">(A rough guess for now. Log a couple more periods for a personal range.)</span>`;
+  if (!pr.basis) s += ` <span style="opacity:.8">(${S.userCycle ? 'Based on the cycle length you gave.' : 'A rough guess for now.'} It gets more accurate as you log periods.)</span>`;
   return s;
 }
 function heroOff(st, pr){
@@ -460,7 +463,6 @@ function heroWelcome(){
       <circle class="arc" cx="120" cy="120" r="100" fill="none" stroke="var(--plum)" stroke-width="12" stroke-linecap="round" stroke-dasharray="130 700" stroke-dashoffset="-330" transform="rotate(-90 120 120)"/>
       <path d="M120 82c14 19 26 33 26 47a26 26 0 0 1-52 0c0-14 12-28 26-47z" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="3"/></svg></div>
     <h1>Welcome</h1>
-    <label class="f" style="width:100%;max-width:340px;text-align:left">What should we call you? <span class="muted" style="font-weight:400">(optional)</span><input type="text" data-name placeholder="Your name" value="${esc(S.name)}" autocomplete="given-name" maxlength="30" style="width:100%;border:1px solid var(--line);background:var(--surface-2);border-radius:16px;padding:12px 14px;min-height:48px"></label>
     <p>Log your most recent period and the app will estimate when the next one could arrive. Add a few older ones too, and the range becomes personal to you.</p>
     <button class="btn big primary" data-act="addSheet" data-mode="past">Log my last period</button>
     <button class="link" data-act="start">My period started today</button>
@@ -507,9 +509,60 @@ function phaseCard(pr){
     <h2>${name}</h2><p class="small muted" style="margin-top:4px">${txt}</p>
     ${pr.basis < 3 ? `<p class="small muted" style="margin-top:8px;opacity:.85">Phases are rough until you’ve logged a few more periods.</p>` : ''}</div></section>`;
 }
+let obStep = 0, obCycle = 28;
+function onboarding(){
+  const dots = [0, 1, 2].map(i => `<i style="display:inline-block;width:${i === obStep ? 22 : 8}px;height:8px;border-radius:4px;background:var(${i <= obStep ? '--accent' : '--line'});transition:width .3s"></i>`).join(' ');
+  const t = today(), wrap = (inner, btns) => `<section class="hero"><div>${dots}</div>${inner}<div class="row" style="width:100%;flex-direction:column;gap:6px">${btns}</div></section>`;
+  if (obStep === 0) return wrap(`<h1>Welcome to My Cycle</h1><p>Three quick questions to set things up. Everything stays on this device.</p>
+      <label class="f" style="width:100%;max-width:340px;text-align:left">What should we call you? <span class="muted" style="font-weight:400">(optional)</span>
+      <input type="text" id="obName" placeholder="Your name" value="${esc(S.name)}" autocomplete="given-name" maxlength="30" style="width:100%;border:1px solid var(--line);background:var(--surface-2);border-radius:16px;padding:12px 14px;min-height:48px"></label>`,
+    `<button class="btn big primary" data-act="obNext">Next</button>`);
+  if (obStep === 1) return wrap(`<h1>How long is your cycle, usually?</h1><p>From the first day of one period to the first day of the next. A guess is fine.</p>
+      <div class="stepper"><button data-act="obC" data-d="-1" aria-label="One day fewer">−</button><b class="num">${obCycle} days</b><button data-act="obC" data-d="1" aria-label="One day more">+</button></div>`,
+    `<button class="btn big primary" data-act="obNext" data-cyc="1">Next</button><button class="link" data-act="obNext">Not sure, skip</button>`);
+  return wrap(`<h1>When was your last period?</h1><p>Both are optional. If you leave the end blank, we’ll assume it lasted 3 days (or that it’s still going, if it started this week).</p>
+      <label class="f" style="width:100%;max-width:340px;text-align:left">First day<input type="date" id="obStart" max="${t}"></label>
+      <label class="f" style="width:100%;max-width:340px;text-align:left">Last day<input type="date" id="obEnd" max="${t}"></label><div class="err" id="obErr"></div>`,
+    `<button class="btn big primary" data-act="obFinish">Finish</button><button class="link" data-act="obSkip">Skip for now</button>`);
+}
+function finishOnboarding(){
+  const t = today(), st = $('#obStart').value, en = $('#obEnd').value, err = m => { $('#obErr').textContent = m; };
+  if (en && !st) return err('Add the first day too, or clear the last day.');
+  if (st){
+    if (st > t) return err('The first day can’t be in the future.');
+    if (en && en < st) return err('The last day is before the first day.');
+    if (en && diff(st, en) > 13) return err('That’s longer than two weeks. Check the dates?');
+    if (en) savePeriod(st, diff(st, en) + 1, false);
+    else if (diff(st, t) <= 6) savePeriod(st, 0, true);
+    else savePeriod(st, 3, false);
+  }
+  S.onboarded = true; persist(); render();
+  toast(S.name ? `All set, ${S.name}` : 'All set');
+}
+function insights(st){
+  const out = [], r = st.cyc.filter(c => c.ok).map(c => c.len);
+  if (r.length >= 6){
+    const a = avg(r.slice(-3)), b = avg(r.slice(-6, -3)), d = Math.round(a - b);
+    if (Math.abs(d) >= 3) out.push(`Your last three cycles were about <b>${Math.abs(d)} days ${d < 0 ? 'shorter' : 'longer'}</b> than the three before.`);
+    else out.push('Your cycle length has been <b>steady</b> lately.');
+  }
+  if (S.userCycle && st.recent.length >= 3 && Math.abs(st.avgC - S.userCycle) >= 3)
+    out.push(`You said your cycle is about ${S.userCycle} days. Your logged cycles average <b>${st.avgC} days</b>, so predictions now follow your logs.`);
+  if (st.typD) out.push(`Your periods usually last <b>${plural(st.typD, 'day')}</b>${st.typD <= 3 ? ', on the shorter side, which is common' : ''}.`);
+  const pdays = Object.keys(S.days).filter(isP), cnt = {};
+  for (const k of pdays) for (const x of S.days[k].sym) cnt[x] = (cnt[x] || 0) + 1;
+  const top = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+  if (top && top[1] >= 2) out.push(`<b>${esc(top[0])}</b> is what you log most during your period (${top[1]} of ${pdays.length} period days).`);
+  const heavy = pdays.filter(k => S.days[k].f === 'h').map(k => diff(st.ps.find(p => k >= p.start && k <= p.end).start, k) + 1);
+  if (heavy.length >= 3) out.push(`Your heaviest flow is usually on <b>day ${Math.round(median(heavy))}</b> of your period.`);
+  if (!out.length) return '';
+  return `<section class="card"><h2>Insights</h2><ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:8px">${out.map(x => `<li class="small">${x}</li>`).join('')}</ul>
+    <p class="small muted" style="margin-top:12px">These update as you log. Predictions use your last six cycles.</p></section>`;
+}
 function viewToday(){
   const st = stats(), pr = predict(st), last = st.ps[st.ps.length - 1], t = today(), on = !!S.ongoing && last;
   let h = '';
+  if (!last && !S.onboarded) return onboarding();
   if (!last) h += heroWelcome();
   else if (on) h += heroOn(st, last, pr);
   else { h += heroOff(st, pr) + signAlert(st, pr) + readyCard(pr) + phaseCard(pr); }
@@ -600,6 +653,7 @@ function viewHist(){
     </div>
     ${st.recent.length < 2 ? `<p class="small muted" style="margin-top:12px">Log at least three periods to see your averages and range.</p>` : ''}
   </section>`;
+  h += insights(st);
   if (st.cyc.length >= 2) h += `<section class="card"><h2>Cycle length</h2>${chartSvg(st.cyc)}<p class="small muted" style="margin-top:6px">Days from one period start to the next. The shaded band is the typical 21–35 days. Grey bars (over 60 days) usually mean a period wasn’t logged, so they’re left out of predictions.</p></section>`;
   h += healthNote(st);
   const es = earlySigns(st);
@@ -629,6 +683,9 @@ function viewMore(){
     <section class="card stack" style="gap:12px"><h2>Your name</h2>
       <input type="text" data-name placeholder="Your name (optional)" value="${esc(S.name)}" autocomplete="given-name" maxlength="30" style="width:100%;border:1px solid var(--line);background:var(--surface-2);border-radius:16px;padding:12px 14px;min-height:48px">
       <p class="small muted">Used only for the greeting on Today. Stays on this device.</p></section>
+    <section class="card stack" style="gap:12px"><h2>Usual cycle length</h2>
+      <select data-ucycle style="width:100%;border:1px solid var(--line);background:var(--surface-2);border-radius:16px;padding:12px 14px;min-height:48px"><option value="">Not sure</option>${Array.from({ length: 46 }, (_, i) => i + 15).map(n => `<option value="${n}" ${S.userCycle === n ? 'selected' : ''}>${n} days</option>`).join('')}</select>
+      <p class="small muted">Used for predictions until you’ve logged a couple of cycles. After that, the app follows your real cycles.</p></section>
     <section class="card stack" style="gap:12px"><h2>Appearance</h2>
       <div class="seg">${[['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button aria-pressed="${S.theme === v}" data-act="theme" data-v="${v}">${l}</button>`).join('')}</div></section>
     <section class="card stack" style="gap:10px"><h2>How predictions work</h2>
@@ -751,9 +808,17 @@ document.addEventListener('click', e => {
       installEvt = null; return;
     }
     case 'installNo': return hideInstall(true);
+    case 'obNext': {
+      if (obStep === 0){ S.name = ($('#obName').value || '').trim().slice(0, 30); }
+      if (obStep === 1) S.userCycle = el.dataset.cyc ? obCycle : null;
+      obStep++; persist(); return render();
+    }
+    case 'obC': obCycle = Math.min(60, Math.max(15, obCycle + Number(el.dataset.d))); return render();
+    case 'obFinish': return finishOnboarding();
+    case 'obSkip': S.onboarded = true; persist(); return render();
     case 'wipe': {
       if (armed !== 'wipe') return arm('wipe');
-      armed = null; S = blank(); persist(); tab = 'today'; render(); return toast('All data erased');
+      armed = null; S = blank(); obStep = 0; persist(); tab = 'today'; render(); return toast('All data erased');
     }
   }
 });
@@ -766,7 +831,7 @@ document.addEventListener('input', e => {
   dayRec(k).note = e.target.value.slice(0, 2000); clearTimeout(noteT);
   noteT = setTimeout(() => { tidyDay(k); persist(); }, 300);
 });
-document.addEventListener('change', e => { if (e.target.dataset && 'name' in e.target.dataset){ S.name = e.target.value.trim().slice(0, 30); persist(); render(); } });
+document.addEventListener('change', e => { if (e.target.dataset && 'ucycle' in e.target.dataset){ S.userCycle = Number(e.target.value) || null; persist(); return; } if (e.target.dataset && 'name' in e.target.dataset){ S.name = e.target.value.trim().slice(0, 30); persist(); render(); } });
 document.addEventListener('focusout', e => { if (e.target.dataset?.note){ clearTimeout(noteT); tidyDay(e.target.dataset.note); persist(); } });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheet) closeSheet(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !sheet){ tidyOngoing(); render(); } });
